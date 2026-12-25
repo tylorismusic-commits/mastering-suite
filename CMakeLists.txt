@@ -37,8 +37,10 @@ else()
   pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
   set(SUITE_X11 ON)
 endif()
-pkg_check_modules(LV2 REQUIRED IMPORTED_TARGET lv2)
-pkg_check_modules(LILV QUIET IMPORTED_TARGET lilv-0)
+if(NOT APPLE)
+  pkg_check_modules(LV2 REQUIRED IMPORTED_TARGET lv2)
+  pkg_check_modules(LILV QUIET IMPORTED_TARGET lilv-0)
+endif()
 
 set(HEARTH_DSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hearth-dsp"
     CACHE PATH "Path to the hearth-dsp checkout")
@@ -264,7 +266,9 @@ endif()  # SUITE_X11
 
 # ---------------------------------------------------------------------------
 # LV2 plugin: same DSP and panel, plus the LV2 UI and generated TTL.
+# Linux only; macOS ships CLAP, VST3 and AU.
 # ---------------------------------------------------------------------------
+if(NOT APPLE)
 set(LV2_BUNDLE_DIR "${CMAKE_BINARY_DIR}/lv2/mastering-suite.lv2")
 
 add_library(mastering_lv2 MODULE src/mastering_lv2.cpp)
@@ -329,6 +333,7 @@ install(FILES
   LICENSE
   THIRD_PARTY_NOTICES.md
   DESTINATION "${LV2_DIR}/mastering-suite.lv2")
+endif()  # NOT APPLE
 
 # ---------------------------------------------------------------------------
 # Metadata generator: emits lv2/*.ttl from src/params.hpp and src/presets.hpp.
@@ -357,6 +362,7 @@ add_custom_target(dist-clap
   COMMENT "Packing MasteringSuite-${PROJECT_VERSION} CLAP")
 endif()  # SUITE_X11
 
+if(NOT APPLE)
 add_custom_target(dist-lv2
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/dist"
   COMMAND ${CMAKE_COMMAND} -E tar czf
@@ -365,6 +371,7 @@ add_custom_target(dist-lv2
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/lv2"
   DEPENDS mastering_lv2_bundle
   COMMENT "Packing MasteringSuite-${PROJECT_VERSION} LV2")
+endif()  # NOT APPLE
 
 if(SUITE_X11)
 add_custom_target(dist
@@ -454,7 +461,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME mastering_presets COMMAND mastering_preset_test)
 
-if(LILV_FOUND)
+if(NOT APPLE AND LILV_FOUND)
   add_executable(mastering_lv2_host_test test/lv2_host_test.cpp)
   target_include_directories(mastering_lv2_host_test PRIVATE
     "${CMAKE_SOURCE_DIR}/src" ${PKG_CONFIG_LV2_INCLUDE_DIRS})
