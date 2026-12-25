@@ -21,11 +21,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "clap/embedded_ui.hpp"
 #include "dsp/engine.hpp"
 #include "params.hpp"
 #include "value_text.hpp"
@@ -34,8 +36,6 @@
 #ifndef SUITE_MACOS_COCOA
 #include "ui/xdnd.hpp"
 #else
-#include <memory>
-
 #include "ui/cocoa_view.hpp"
 #endif
 #include "version.hpp"
@@ -75,6 +75,10 @@ public:
   double scale() const { return scale_.load(std::memory_order_relaxed); }
   UiSize size() const { return sizeForScale(scale()); }
 
+  bool isOpen() const {
+    return windowOpen_.load(std::memory_order_relaxed);
+  }
+
   void resize(double scale) {
     scale_.store(clampScale(scale), std::memory_order_relaxed);
     if (cocoa_) {
@@ -108,12 +112,14 @@ public:
       });
     }
     if (parent) cocoa_->attach(parent);
+    windowOpen_.store(true, std::memory_order_relaxed);
     return true;
   }
 
   void close() {
     resetUi_.store(false, std::memory_order_relaxed);
     cocoa_.reset();
+    windowOpen_.store(false, std::memory_order_relaxed);
   }
 
   ~Editor() { close(); }
@@ -124,6 +130,7 @@ private:
   Panel panel_;
   std::atomic<double> scale_{1.0};
   std::atomic<bool> resetUi_{false};
+  std::atomic<bool> windowOpen_{false};
   std::unique_ptr<CocoaView> cocoa_;
 };
 #else
@@ -136,6 +143,10 @@ public:
   double scale() const { return scale_.load(std::memory_order_relaxed); }
   UiSize size() const { return sizeForScale(scale()); }
 
+  bool isOpen() const {
+    return windowOpen_.load(std::memory_order_relaxed);
+  }
+
   void resize(double scale) {
     scale_.store(clampScale(scale), std::memory_order_relaxed);
   }
@@ -146,12 +157,20 @@ public:
 
   bool open(void* parent) {
     std::unique_lock<std::mutex> lock(mutex_);
-    if (thread_.joinable()) return opened_;
+    if (thread_.joinable()) {
+      if (windowOpen_.load(std::memory_order_relaxed)) return true;
+      // A previous floating window was closed by the user; reap its thread
+      // before starting a fresh window.
+      lock.unlock();
+      thread_.join();
+      lock.lock();
+    }
     parentWindow_ =
         parent ? static_cast<Window>(reinterpret_cast<uintptr_t>(parent)) : 0;
     opened_ = false;
     openFailed_ = false;
     quitting_ = false;
+    windowOpen_.store(false, std::memory_order_relaxed);
     thread_ = std::thread([this] { run(); });
     cv_.wait_for(lock, std::chrono::seconds(3),
                  [this] { return opened_ || openFailed_; });
@@ -166,6 +185,7 @@ public:
     if (thread_.joinable()) thread_.join();
     std::lock_guard<std::mutex> lock(mutex_);
     opened_ = false;
+    windowOpen_.store(false, std::memory_order_relaxed);
   }
 
   ~Editor() { close(); }
@@ -206,15 +226,18 @@ private:
     hints.max_height = static_cast<int>(maxSize.height);
     XSetWMNormalHints(dpy, win, &hints);
     XStoreName(dpy, win, kPluginName);
+    Atom wmDelete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(dpy, win, &wmDelete, 1);
     XMapRaised(dpy, win);
     XFlush(dpy);
-    display_ = dpy;
-    window_ = win;
 
     panel_.loadFont(bundleResourceDir());
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      display_ = dpy;
+      window_ = win;
       opened_ = true;
+      windowOpen_.store(true, std::memory_order_relaxed);
       cv_.notify_all();
     }
 
@@ -256,6 +279,12 @@ private:
       while (XPending(dpy) > 0) {
         XEvent ev;
         XNextEvent(dpy, &ev);
+        if (ev.type == ClientMessage &&
+            static_cast<Atom>(ev.xclient.data.l[0]) == wmDelete) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          quitting_ = true;
+          break;
+        }
         handleEvent(ev);
       }
       if (resetUi_.exchange(false, std::memory_order_relaxed)) {
@@ -286,8 +315,13 @@ private:
     if (cr) cairo_destroy(cr);
     if (backing) cairo_surface_destroy(backing);
     if (windowSurface) cairo_surface_destroy(windowSurface);
-    display_ = nullptr;
-    window_ = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      display_ = nullptr;
+      window_ = 0;
+      opened_ = false;
+      windowOpen_.store(false, std::memory_order_relaxed);
+    }
     XDestroyWindow(dpy, win);
     XCloseDisplay(dpy);
   }
@@ -357,6 +391,7 @@ private:
   Window parentWindow_ = 0;
   Display* display_ = nullptr;
   Window window_ = 0;
+  std::atomic<bool> windowOpen_{false};
   bool opened_ = false;
   bool openFailed_ = false;
   bool quitting_ = false;
@@ -384,6 +419,8 @@ struct Plugin {
   // clap.configurable-audio-ports, so the busses can be narrowed here.
   std::atomic<uint32_t> inChannels[kMaxPorts] = {2, 2, 2, 2};
   std::atomic<uint32_t> outChannels[kMaxPorts] = {2, 2, 2, 2};
+  EmbeddedPanel embedded;
+  std::unique_ptr<Editor> popup;
 };
 
 const char* const kFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,
@@ -832,6 +869,57 @@ clap_process_status pluginProcess(const clap_plugin_t* p,
   return CLAP_PROCESS_CONTINUE;
 }
 
+// --- REAPER embedded TCP/MCP UI ---------------------------------------------
+
+void requestHostProcess(Plugin* s) {
+  if (s && s->host && s->host->request_process) {
+    s->host->request_process(s->host);
+  }
+}
+
+#ifdef SUITE_MACOS_COCOA
+void requestHostOpenUi(Plugin* s) {
+  if (!s || !s->host || !s->host->get_extension) return;
+  const auto* gui = static_cast<const clap_host_gui_t*>(
+      s->host->get_extension(s->host, CLAP_EXT_GUI));
+  if (gui && gui->request_show) gui->request_show(s->host);
+}
+#endif
+
+// Double-clicking the embedded strip opens a floating editor.  On macOS ask
+// the host; on X11 use our own root-window editor so it works even when the
+// host does not implement clap_host_gui.request_show.
+void openFloatingEditor(Plugin* s) {
+#ifdef SUITE_MACOS_COCOA
+  requestHostOpenUi(s);
+#else
+  if (!s->popup || !s->popup->isOpen()) {
+    s->popup = std::make_unique<Editor>(s->shared);
+    s->popup->requestFlush = [s] {
+      if (s->host && s->host->request_process) {
+        s->host->request_process(s->host);
+      }
+    };
+    s->popup->open(nullptr);
+  }
+#endif
+}
+
+reaper::INT_PTR CLAP_ABI inlineEditor(const clap_plugin_t* p, int msg,
+                                      void* p1, void* p2) {
+  Plugin* s = self(p);
+  if (!s) return 0;
+  const reaper::INT_PTR result = s->embedded.handle(s->shared, msg, p1, p2);
+  if (s->embedded.consumeOpenUi()) openFloatingEditor(s);
+  if (msg >= reaper::WM_MOUSEMOVE && msg <= reaper::WM_MOUSEWHEEL &&
+      s->shared.anyDirty()) {
+    requestHostProcess(s);
+  }
+  return result;
+}
+
+const reaper::EmbedUI kEmbedExt = {&inlineEditor};
+
 const void* pluginGetExtension(const clap_plugin_t*, const char* id) {
   if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &kParamsExt;
   if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &kStateExt;
@@ -840,6 +928,7 @@ const void* pluginGetExtension(const clap_plugin_t*, const char* id) {
     return &kConfigurablePortsExt;
   if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &kGuiExt;
   if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &kLatencyExt;
+  if (std::strcmp(id, reaper::kExtensionId) == 0) return &kEmbedExt;
   return nullptr;
 }
 
@@ -860,6 +949,7 @@ Plugin* createPlugin(const clap_host_t* host) {
   s->plugin.process = pluginProcess;
   s->plugin.get_extension = pluginGetExtension;
   s->plugin.on_main_thread = pluginOnMainThread;
+  s->embedded.setResourceDir(bundleResourceDir());
   s->engine.prepare(48000.0f);
   s->editor.requestFlush = [s] {
     if (s->host && s->host->request_process) s->host->request_process(s->host);

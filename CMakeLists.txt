@@ -421,6 +421,21 @@ else()
   add_test(NAME mastering_clap_host
     COMMAND mastering_clap_host_test "${CMAKE_BINARY_DIR}/clap/MasteringSuite.clap")
 endif()
+
+add_executable(mastering_embedded_test test/test_embedded.cpp)
+target_include_directories(mastering_embedded_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/third_party/clap/include")
+target_link_libraries(mastering_embedded_test PRIVATE
+  PkgConfig::CAIRO PkgConfig::FREETYPE ${CMAKE_DL_LIBS})
+target_compile_features(mastering_embedded_test PRIVATE cxx_std_17)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(mastering_embedded_test PRIVATE -Wall -Wextra)
+endif()
+add_dependencies(mastering_embedded_test mastering_bundle)
+add_test(NAME mastering_embedded
+  COMMAND mastering_embedded_test
+    "${CMAKE_BINARY_DIR}/clap/MasteringSuite.clap"
+    "${CMAKE_SOURCE_DIR}/assets/fonts/Jost-ExtraBold.ttf")
 endif()  # SUITE_X11
 
 add_executable(mastering_dsp_test test/test_mastering.cpp)

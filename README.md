@@ -1,6 +1,6 @@
 # Mastering Suite
 
-**Status: live alpha — 0.6.0.** This is a testing build, not a final release.
+**Status: live alpha — 0.6.2.** This is a testing build, not a final release.
 Please report crashes, host compatibility issues and anything that sounds or
 meters wrong. Linux x86_64, CLAP and LV2.
 
@@ -9,6 +9,10 @@ A fixed-order stereo mastering chain with calibrated metering, built on
 with a self-contained loudness analyser.
 
 ![Mastering Suite panel](docs/mastering-suite.png)
+
+- **REAPER embedded UI** — optional TCP/MCP Master Channel strip showing the
+  whole mastering chain in signal order with live values, a master-bus meter
+  area and double-click to open the floating full editor.
 
 ## Chain
 
@@ -35,6 +39,39 @@ with a self-contained loudness analyser.
   -16 or -23 LUFS with a live match offset.
 
 ![Mastering Suite output page](docs/mastering-output.png)
+
+## REAPER embedded Master Channel strip
+
+In REAPER, right-click Mastering Suite in the FX list (or its title bar) and
+choose **Show embedded UI in MCP** to place a vertical Master Channel strip
+inline in the mixer, or **Show embedded UI in TCP** for the track panel via
+the CLAP `cockos.reaper_embedui` extension.  The strip requests a tall slot
+and fills whatever height REAPER makes available.  At normal mixer-strip
+width it uses a single-column list with knobs, labels and live values, plus
+a right-hand scrollbar; wider embedded areas (140 px+) switch to the compact
+3-column grid with labels below the knobs.  Headers carry the power button
+and title (no BUS button, since Mastering Suite has no peer integration).
+
+Sections are stacked in signal order: INPUT, EQ, COMP, COLOR, DENSITY,
+LIMITER and OUTPUT.  Every control parameter is present: input gain; EQ on,
+tilt, low/mid/high gain and frequency, mid Q and HPF; compressor on, auto
+gain, threshold, ratio, attack, release, knee, side-chain HPF and mix; colour
+on, five direct-choice models, drive, character, tone, mix, level and clip;
+density on, input, density and output; limiter on, true peak, oversampling,
+input, ceiling and release; output width, monitor matrix, dither bits, noise
+shaping, cycling loudness target, delta and the output fader.  The two hidden
+main-panel display selectors (`P_METER`, `P_MODULE`) are not shown in the
+strip, and power is the header button.
+
+The OUTPUT section carries a master-bus meter area: output L/R level bars
+with peak-colour zones, compressor and limiter gain-reduction bars, and live
+integrated LUFS and true-peak readouts from the shared meter atomics.  The
+embedded strip shares the main panel's faceplate palette and `value_text.hpp`
+formatting, and all labels/values are fitted against the bundled Jost font at
+85/110/140/180/300 px widths.  Drag knobs/faders, wheel to scroll in list
+mode (or over empty/scrollbar areas in grid mode) and to nudge knobs in grid
+mode, click pills to toggle/cycle/select, and double-click anywhere to open
+the full editor in a floating window.
 
 ## Typed values
 
@@ -100,6 +137,12 @@ This creates `build/dist/MasteringSuite-0.5.0-linux-x86_64.tar.gz` with:
   input drive and constant latency across oversampling, colour gain staging
   and clipping, density stability, EBU R128 calibration, peak holds/PLR/PSR,
   reset, no fade-in on fresh load, spectrum, latency.
+- `mastering_embedded` — headless REAPER embedded Master Channel strip and
+  CLAP extension test: list/grid layout bounds at multiple widths/heights,
+  all key parameters present, Jost text-fit audit at 85/110/140/180/300 px,
+  paint and optional repaint on every meter change, knob/fader drag, pill
+  toggle/cycle/choice, wheel scroll/adjust, double-click open request, value
+  formatting and `cockos.reaper_embedui` via `dlopen`.
 - `mastering_clap_host_test` — bundle load, factory, parameter/state
   round-trip, host text, audio processing, X11 editor embedding, click and
   drag interaction. Runs under `xvfb-run` when available.
